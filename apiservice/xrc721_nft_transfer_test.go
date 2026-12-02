@@ -23,6 +23,7 @@ var nftInjectionPayloads = []string{
 	"1; DROP TABLE store; --",
 	testIoAddr + "'",
 	"0x' /*",
+	"io1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQD39YM7", // mixed case is not valid bech32
 }
 
 func TestNFTTransferFilter_RejectsInjection(t *testing.T) {
@@ -60,7 +61,7 @@ func TestNFTTransferFilter_ValuesOnlyInArgs(t *testing.T) {
 }
 
 func TestNFTTransferFilter_AcceptsValidInput(t *testing.T) {
-	for _, c := range [][2]string{{testIoAddr, ""}, {strings.ToUpper(testHexAddr[:2]) + testHexAddr[2:], ""}, {"", testIoAddr}, {"", "115792089237316195423570985008687907853269984665640564039457584007913129639935"}} {
+	for _, c := range [][2]string{{testIoAddr, ""}, {strings.ToUpper(testHexAddr[:2]) + testHexAddr[2:], ""}, {"", testIoAddr}, {strings.ToUpper(testIoAddr), ""}, {"", strings.ToUpper(testIoAddr)}, {"", "115792089237316195423570985008687907853269984665640564039457584007913129639935"}} {
 		_, err := newNFTTransferFilter(c[0], c[1])
 		require.NoError(t, err, "%v", c)
 	}

@@ -290,7 +290,8 @@ func (s *XRC721Service) GetNFTHoldersByContract(ctx context.Context, req *api.Ge
 }
 
 var (
-	nftIoAddrRe  = regexp.MustCompile(`^io1[02-9ac-hj-np-z]{38}$`)
+	// Bech32 is case-insensitive but never mixed-case, so accept all-lower or all-upper io1 addresses.
+	nftIoAddrRe  = regexp.MustCompile(`^(io1[02-9ac-hj-np-z]{38}|IO1[02-9AC-HJ-NP-Z]{38})$`)
 	nftHexAddrRe = regexp.MustCompile(`^0[xX][0-9a-fA-F]{40}$`)
 	nftTokenIDRe = regexp.MustCompile(`^[0-9]{1,78}$`)
 )
