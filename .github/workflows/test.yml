@@ -1,0 +1,36 @@
+name: test
+
+on:
+  pull_request:
+  push:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: go vet
+        run: go vet ./...
+
+      # The skipped tests are developer integration tests: they need a local
+      # mainnet analyser Postgres (127.0.0.1:5435) or other local services, and
+      # cannot run on a hosted runner. Run them by hand against a replica.
+      - name: go test
+        run: |
+          go test -race -count=1 \
+            -skip '^(TestDelegateGetBucketInfo|TestDelegateBucketInfoV2|TestHermes|TestRangeHermes|TestGetCurrentEpochAndHeight|TestBucket|TestGetProbationList|TestCandidate|TestVoteBucketList)$' \
+            ./...
