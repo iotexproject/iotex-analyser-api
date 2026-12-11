@@ -54,11 +54,21 @@ type Limits struct {
 	// GraphQLMaxBodyBytes bounds the size of one /graphql request body or
 	// query string.
 	GraphQLMaxBodyBytes int64
+	// IssuerQuotas maps a lower-case io1 issuer address to its own
+	// per-minute quota, replacing IssuerPerMinute and the per-IP quota for
+	// that issuer (the concurrency cap still applies).
+	// Whitelisted issuers are exempt regardless; non-positive entries are
+	// ignored.
+	IssuerQuotas map[string]int
 }
 
 // LimitsFromConfig reads the rate-limit settings from config.Default.
-func LimitsFromConfig() Limits {
+func LimitsFromConfig() (Limits, error) {
 	c := config.Default.RateLimit
+	overrides, err := c.ParseIssuerOverrides()
+	if err != nil {
+		return Limits{}, err
+	}
 	return Limits{
 		IssuerPerMinute: c.IssuerPerMinute,
 		IPEnabled:       c.IPEnabled,
@@ -68,7 +78,8 @@ func LimitsFromConfig() Limits {
 		MaxTrackedKeys:  c.MaxTrackedKeys,
 
 		GraphQLMaxBodyBytes: config.Default.GraphQL.MaxBodyBytes,
-	}
+		IssuerQuotas:        overrides,
+	}, nil
 }
 
 // Limiter holds the quota counters shared by every entry point (REST and
@@ -77,7 +88,10 @@ func LimitsFromConfig() Limits {
 type Limiter struct {
 	limits Limits
 	issuer func(http.Handler) http.Handler
-	ip     func(http.Handler) http.Handler
+	// issuerOverride holds one quota per issuer that has its own limit,
+	// keyed by lower-case address.
+	issuerOverride map[string]func(http.Handler) http.Handler
+	ip             func(http.Handler) http.Handler
 	// sem holds one token per in-flight request; nil means no cap.
 	sem chan struct{}
 }
@@ -103,7 +117,16 @@ func NewLimiter(l Limits) *Limiter {
 	if l.GraphQLMaxBodyBytes <= 0 {
 		l.GraphQLMaxBodyBytes = defaultMaxBodyBytes
 	}
-	lim := &Limiter{limits: l}
+	lim := &Limiter{limits: l, issuerOverride: map[string]func(http.Handler) http.Handler{}}
+	for addr, n := range l.IssuerQuotas {
+		if n <= 0 {
+			continue
+		}
+		key := "issuer:" + strings.ToLower(addr)
+		lim.issuerOverride[strings.ToLower(addr)] = httprate.Limit(n, window, httprate.WithLimitCounter(newBoundedCounter(1)), httprate.WithKeyFuncs(func(*http.Request) (string, error) {
+			return key, nil
+		}))
+	}
 	if l.MaxConcurrent > 0 {
 		lim.sem = make(chan struct{}, l.MaxConcurrent)
 	}
@@ -165,9 +188,21 @@ func (l *Limiter) anonymous(next http.Handler) http.Handler {
 }
 
 // byIssuerAndIP guards an authenticated, non-whitelisted request: per-IP quota
-// (if enabled), per-issuer quota, then the concurrency cap.
+// (if enabled), per-issuer quota, then the concurrency cap. An issuer with its
+// own quota is held to that quota instead of the per-IP one, then the
+// concurrency cap.
 func (l *Limiter) byIssuerAndIP(next http.Handler) http.Handler {
-	return l.byIP(l.issuer(l.concurrent(next)))
+	inner := l.concurrent(next)
+	byDefault := l.byIP(l.issuer(inner))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if c, ok := r.Context().Value(TokenCtxKey).(*Claims); ok {
+			if o, ok := l.issuerOverride[strings.ToLower(c.Address)]; ok {
+				o(inner).ServeHTTP(w, r)
+				return
+			}
+		}
+		byDefault.ServeHTTP(w, r)
+	})
 }
 
 // ClientIP returns the caller's address for rate limiting. It prefers the

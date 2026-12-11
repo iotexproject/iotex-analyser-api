@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -30,6 +31,7 @@ func TestHardeningDefaults(t *testing.T) {
 	require.Equal(t, 100000, c.RateLimit.MaxTrackedKeys)
 	require.Equal(t, int64(64*1024), c.GraphQL.MaxBodyBytes)
 	require.Equal(t, uint64(5000), c.Pagination.MaxPageSize)
+	require.Empty(t, c.RateLimit.IssuerOverrides)
 	require.False(t, c.Server.GrpcReflectionEnabled(), "reflection is off by default")
 	require.Equal(t, "127.0.0.1:8888", c.Server.GrpcListenAddr(), "native gRPC is loopback-only by default")
 	require.Equal(t, "127.0.0.1:8888", c.Server.GrpcDialAddr())
@@ -143,4 +145,81 @@ func TestGrpcDialAddrForWildcardHosts(t *testing.T) {
 	for _, host := range []string{"", "0.0.0.0", "::"} {
 		require.Equal(t, "127.0.0.1:1234", Server{GrpcListenHost: host, GrpcAPIPort: 1234}.GrpcDialAddr(), host)
 	}
+}
+
+const (
+	validIssuerA = "io1qe0pzeypsjrcrrnt5u2w3kqtj9cc446c0gwss7"
+	validIssuerB = "io1k768lhjwwf89qd4fqt6gpheqvzqfz7mxept4tp"
+)
+
+func TestIssuerOverridesFromYAML(t *testing.T) {
+	c := load(t, "rateLimit:\n  issuerOverrides:\n    - "+validIssuerA+":300\n    - \" "+validIssuerB+" : 60 \"\n")
+	m, err := c.RateLimit.ParseIssuerOverrides()
+	require.NoError(t, err)
+	require.Equal(t, map[string]int{validIssuerA: 300, validIssuerB: 60}, m)
+}
+
+func TestIssuerOverridesFromEnv(t *testing.T) {
+	t.Setenv("RATE_LIMIT_ISSUER_OVERRIDES", validIssuerA+":300,"+validIssuerB+":60")
+	c := load(t, "rateLimit:\n  issuerOverrides:\n    - "+validIssuerA+":1\n")
+	m, err := c.RateLimit.ParseIssuerOverrides()
+	require.NoError(t, err)
+	require.Equal(t, map[string]int{validIssuerA: 300, validIssuerB: 60}, m, "env replaces the YAML list")
+}
+
+func TestEmptyIssuerOverridesEnvClearsYAML(t *testing.T) {
+	t.Setenv("RATE_LIMIT_ISSUER_OVERRIDES", "")
+	c := load(t, "rateLimit:\n  issuerOverrides:\n    - "+validIssuerA+":300\n")
+	require.Empty(t, c.RateLimit.IssuerOverrides)
+}
+
+func TestIssuerOverridesRejectMalformedEntries(t *testing.T) {
+	bad := []string{
+		validIssuerA,          // no quota
+		validIssuerA + ":",    // empty quota
+		":5",                  // no address
+		validIssuerA + ":0",   // non-positive
+		validIssuerA + ":-3",  // non-positive
+		validIssuerA + ":ten", // not a number
+		"0x0000000000000000000000000000000000000001:5", // hex, not io1
+		validIssuerA[:len(validIssuerA)-1] + "q:5",     // bad checksum
+		"io1notanaddress:5",
+	}
+	for _, entry := range bad {
+		t.Run(entry, func(t *testing.T) {
+			saved := Default
+			t.Cleanup(func() { Default = saved })
+			t.Setenv("RATE_LIMIT_ISSUER_OVERRIDES", entry)
+			path := filepath.Join(t.TempDir(), "config.yml")
+			require.NoError(t, os.WriteFile(path, []byte("server: {}\n"), 0o600))
+			_, err := New(path)
+			require.Error(t, err)
+		})
+	}
+	t.Run("blank YAML element", func(t *testing.T) {
+		saved := Default
+		t.Cleanup(func() { Default = saved })
+		path := filepath.Join(t.TempDir(), "config.yml")
+		require.NoError(t, os.WriteFile(path, []byte("rateLimit:\n  issuerOverrides: [\"\"]\n"), 0o600))
+		_, err := New(path)
+		require.Error(t, err)
+	})
+	t.Run("trailing comma in env", func(t *testing.T) {
+		saved := Default
+		t.Cleanup(func() { Default = saved })
+		t.Setenv("RATE_LIMIT_ISSUER_OVERRIDES", validIssuerA+":5,")
+		path := filepath.Join(t.TempDir(), "config.yml")
+		require.NoError(t, os.WriteFile(path, []byte("server: {}\n"), 0o600))
+		_, err := New(path)
+		require.Error(t, err)
+	})
+	t.Run("duplicate address", func(t *testing.T) {
+		saved := Default
+		t.Cleanup(func() { Default = saved })
+		path := filepath.Join(t.TempDir(), "config.yml")
+		yml := "rateLimit:\n  issuerOverrides:\n    - " + validIssuerA + ":5\n    - " + strings.ToUpper(validIssuerA[:3]) + validIssuerA[3:] + ":9\n"
+		require.NoError(t, os.WriteFile(path, []byte(yml), 0o600))
+		_, err := New(path)
+		require.Error(t, err)
+	})
 }

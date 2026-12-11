@@ -13,7 +13,7 @@ server:
   grpcDisableReflection: true
 # Request quotas, per minute. Env overrides: RATE_LIMIT_ISSUER_PER_MINUTE,
 # RATE_LIMIT_IP_ENABLED, RATE_LIMIT_IP_PER_MINUTE, RATE_LIMIT_IP_HEADER,
-# RATE_LIMIT_MAX_CONCURRENT, RATE_LIMIT_MAX_TRACKED_KEYS.
+# RATE_LIMIT_MAX_CONCURRENT, RATE_LIMIT_MAX_TRACKED_KEYS, RATE_LIMIT_ISSUER_OVERRIDES.
 rateLimit:
   # Per JWT issuer address (whitelisted issuers are never limited).
   issuerPerMinute: 5
@@ -33,6 +33,13 @@ rateLimit:
   # once their windows have expired; when the table is full of live counters,
   # additional keys share one overflow counter limited like any other key.
   maxTrackedKeys: 100000
+  # Issuers with their own per-minute quota instead of issuerPerMinute, as
+  # "<io1 address>:<n>". For these issuers the quota replaces
+  # the IP quota; the concurrency cap still applies. A malformed entry (a blank
+  # one or a trailing comma included) stops startup.
+  # Env: RATE_LIMIT_ISSUER_OVERRIDES (comma-separated; replaces this list, and
+  # set to an empty value it clears it).
+  issuerOverrides: []
 # Limit on a single /graphql request (body, or query string for GET). Over the
 # limit gets HTTP 400.
 graphql:
