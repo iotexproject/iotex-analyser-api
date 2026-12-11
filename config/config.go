@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/imdario/mergo"
+	"github.com/iotexproject/iotex-address/address"
 	"github.com/iotexproject/iotex-core/v2/blockchain/genesis"
 	homedir "github.com/mitchellh/go-homedir"
 	"github.com/pkg/errors"
@@ -118,6 +119,12 @@ type (
 		// MaxTrackedKeys bounds how many issuer / client-IP counters are kept
 		// in memory; beyond it the least recently used counter is dropped.
 		MaxTrackedKeys int `yaml:"maxTrackedKeys" env:"RATE_LIMIT_MAX_TRACKED_KEYS"`
+		// IssuerOverrides gives named issuers their own per-minute quota in
+		// place of IssuerPerMinute, as "<io1 address>:<requests per minute>"
+		// entries (comma-separated in the env var). For these issuers the quota replaces the per-IP quota;
+		// the concurrency cap still applies. A malformed entry fails config
+		// loading.
+		IssuerOverrides []string `yaml:"issuerOverrides" env:"RATE_LIMIT_ISSUER_OVERRIDES"`
 	}
 	// GraphQL bounds one /graphql request.
 	GraphQL struct {
@@ -238,7 +245,58 @@ func New(path string) (cfg *Config, err error) {
 	if err := applyBoolEnv(reflect.ValueOf(&Default).Elem(), os.LookupEnv); err != nil {
 		return cfg, err
 	}
+	// Likewise an empty slice from the environment never overrides: a
+	// present-but-empty RATE_LIMIT_ISSUER_OVERRIDES must clear the YAML list.
+	if v, ok := os.LookupEnv("RATE_LIMIT_ISSUER_OVERRIDES"); ok && strings.TrimSpace(v) == "" {
+		Default.RateLimit.IssuerOverrides = nil
+	}
+	if _, err := Default.RateLimit.ParseIssuerOverrides(); err != nil {
+		return cfg, err
+	}
 	return
+}
+
+// ParseIssuerOverrides validates IssuerOverrides and returns them keyed by the
+// lower-case io1 address. Every entry must be "<io1 address>:<n>" with n > 0
+// (blank entries included), and an address may appear only once.
+func (r RateLimit) ParseIssuerOverrides() (map[string]int, error) {
+	out := make(map[string]int, len(r.IssuerOverrides))
+	for _, raw := range r.IssuerOverrides {
+		// A blank element (e.g. a template value that rendered empty, or a
+		// trailing comma) is an error rather than skipped: it may stand for
+		// an override the operator meant to set.
+		entry := strings.TrimSpace(raw)
+		addr, quota, err := ParseIssuerQuota(entry)
+		if err != nil {
+			return nil, errors.Wrapf(err, "invalid rateLimit.issuerOverrides entry %q", entry)
+		}
+		if _, dup := out[addr]; dup {
+			return nil, errors.Errorf("invalid rateLimit.issuerOverrides: %s listed twice", addr)
+		}
+		out[addr] = quota
+	}
+	return out, nil
+}
+
+// ParseIssuerQuota parses one "<io1 address>:<requests per minute>" entry and
+// returns the address in lower case.
+func ParseIssuerQuota(entry string) (string, int, error) {
+	i := strings.LastIndex(entry, ":")
+	if i <= 0 || i == len(entry)-1 {
+		return "", 0, errors.New(`want "<io1 address>:<requests per minute>"`)
+	}
+	addr := strings.ToLower(strings.TrimSpace(entry[:i]))
+	if !strings.HasPrefix(addr, "io1") {
+		return "", 0, errors.New("issuer must be an io1 address")
+	}
+	if _, err := address.FromString(addr); err != nil {
+		return "", 0, errors.Wrap(err, "invalid issuer address")
+	}
+	quota, err := strconv.Atoi(strings.TrimSpace(entry[i+1:]))
+	if err != nil || quota <= 0 {
+		return "", 0, errors.New("quota must be a positive integer")
+	}
+	return addr, quota, nil
 }
 
 // applyBoolEnv sets each bool field that has an `env` tag from its environment

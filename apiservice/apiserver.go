@@ -257,10 +257,14 @@ func StartGRPCProxyService(templates embed.FS) error {
 	if err != nil {
 		log.Fatal(err)
 	}
-	limiter := auth.NewLimiter(auth.LimitsFromConfig())
+	limitCfg, err := auth.LimitsFromConfig()
+	if err != nil {
+		return err
+	}
+	limiter := auth.NewLimiter(limitCfg)
 	limits := limiter.Limits()
-	log.Printf("rate limit: issuer=%d/min ip.enabled=%v ip=%d/min ip.header=%s",
-		limits.IssuerPerMinute, limits.IPEnabled, limits.IPPerMinute, limits.IPHeader)
+	log.Printf("rate limit: issuer=%d/min issuer.overrides=%d ip.enabled=%v ip=%d/min ip.header=%s",
+		limits.IssuerPerMinute, len(limits.IssuerQuotas), limits.IPEnabled, limits.IPPerMinute, limits.IPHeader)
 	mux := newHTTPMux(gwmux, graphqlMux, playground, http.FileServer(http.FS(fsys)), limiter)
 
 	port := fmt.Sprintf(":%d", config.Default.Server.HTTPAPIPort)
