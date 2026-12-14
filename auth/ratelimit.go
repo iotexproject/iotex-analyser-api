@@ -15,7 +15,6 @@ var (
 	// not configured.
 	whitelistID = []string{
 		"io1k768lhjwwf89qd4fqt6gpheqvzqfz7mxept4tp",
-		"io1qe0pzeypsjrcrrnt5u2w3kqtj9cc446c0gwss7",
 		"io149jw3s2uqk74txgnmvx09kuhva5jm0rj9sulnm", // iotexscan-v4 service key
 		"io1gcnyf5hkw2jjrn0hd28ztx0jxpmcakrzpnajzd", // web services key, 2026-12
 	}
