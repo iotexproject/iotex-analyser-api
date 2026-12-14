@@ -125,6 +125,11 @@ type (
 		// the concurrency cap still applies. A malformed entry fails config
 		// loading.
 		IssuerOverrides []string `yaml:"issuerOverrides" env:"RATE_LIMIT_ISSUER_OVERRIDES"`
+		// Whitelist lists the io1 issuer addresses that are exempt from every
+		// rate limit and from the concurrency cap. When it is non-empty it
+		// replaces the built-in list; empty or unset keeps the built-in list.
+		// A malformed entry fails config loading.
+		Whitelist []string `yaml:"whitelist" env:"RATE_LIMIT_WHITELIST"`
 	}
 	// GraphQL bounds one /graphql request.
 	GraphQL struct {
@@ -250,10 +255,39 @@ func New(path string) (cfg *Config, err error) {
 	if v, ok := os.LookupEnv("RATE_LIMIT_ISSUER_OVERRIDES"); ok && strings.TrimSpace(v) == "" {
 		Default.RateLimit.IssuerOverrides = nil
 	}
+	if v, ok := os.LookupEnv("RATE_LIMIT_WHITELIST"); ok && strings.TrimSpace(v) == "" {
+		Default.RateLimit.Whitelist = nil
+	}
 	if _, err := Default.RateLimit.ParseIssuerOverrides(); err != nil {
 		return cfg, err
 	}
+	if _, err := Default.RateLimit.ParseWhitelist(); err != nil {
+		return cfg, err
+	}
 	return
+}
+
+// ParseWhitelist validates Whitelist and returns its addresses in lower case,
+// or nil when it is empty. Every entry must be an io1 address (blank entries
+// included), and an address may appear only once.
+func (r RateLimit) ParseWhitelist() ([]string, error) {
+	if len(r.Whitelist) == 0 {
+		return nil, nil
+	}
+	out := make([]string, 0, len(r.Whitelist))
+	seen := make(map[string]bool, len(r.Whitelist))
+	for _, raw := range r.Whitelist {
+		addr, err := parseIssuerAddress(raw)
+		if err != nil {
+			return nil, errors.Wrapf(err, "invalid rateLimit.whitelist entry %q", strings.TrimSpace(raw))
+		}
+		if seen[addr] {
+			return nil, errors.Errorf("invalid rateLimit.whitelist: %s listed twice", addr)
+		}
+		seen[addr] = true
+		out = append(out, addr)
+	}
+	return out, nil
 }
 
 // ParseIssuerOverrides validates IssuerOverrides and returns them keyed by the
@@ -285,18 +319,28 @@ func ParseIssuerQuota(entry string) (string, int, error) {
 	if i <= 0 || i == len(entry)-1 {
 		return "", 0, errors.New(`want "<io1 address>:<requests per minute>"`)
 	}
-	addr := strings.ToLower(strings.TrimSpace(entry[:i]))
-	if !strings.HasPrefix(addr, "io1") {
-		return "", 0, errors.New("issuer must be an io1 address")
-	}
-	if _, err := address.FromString(addr); err != nil {
-		return "", 0, errors.Wrap(err, "invalid issuer address")
+	addr, err := parseIssuerAddress(entry[:i])
+	if err != nil {
+		return "", 0, err
 	}
 	quota, err := strconv.Atoi(strings.TrimSpace(entry[i+1:]))
 	if err != nil || quota <= 0 {
 		return "", 0, errors.New("quota must be a positive integer")
 	}
 	return addr, quota, nil
+}
+
+// parseIssuerAddress checks that s is an io1 address and returns it in lower
+// case.
+func parseIssuerAddress(s string) (string, error) {
+	addr := strings.ToLower(strings.TrimSpace(s))
+	if !strings.HasPrefix(addr, "io1") {
+		return "", errors.New("issuer must be an io1 address")
+	}
+	if _, err := address.FromString(addr); err != nil {
+		return "", errors.Wrap(err, "invalid issuer address")
+	}
+	return addr, nil
 }
 
 // applyBoolEnv sets each bool field that has an `env` tag from its environment
