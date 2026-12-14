@@ -40,6 +40,12 @@ rateLimit:
   # Env: RATE_LIMIT_ISSUER_OVERRIDES (comma-separated; replaces this list, and
   # set to an empty value it clears it).
   issuerOverrides: []
+  # Issuer addresses exempt from every limit and from the concurrency cap. Empty
+  # keeps the built-in list; a non-empty list replaces it, so an issuer can be
+  # added or removed without a release. A malformed entry stops startup.
+  # Env: RATE_LIMIT_WHITELIST (comma-separated; replaces this list, and set to
+  # an empty value it clears it, falling back to the built-in list).
+  whitelist: []
 # Limit on a single /graphql request (body, or query string for GET). Over the
 # limit gets HTTP 400.
 graphql:

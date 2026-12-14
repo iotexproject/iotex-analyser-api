@@ -113,7 +113,7 @@ func NewRESTMiddleware(l *Limiter) func(http.Handler) http.Handler {
 				// as anonymous: these endpoints need no token, so a bad one is
 				// not an error.
 				if authz := r.Header.Get("Authorization"); authz != "" {
-					if claims, err := Authenticate(authz); err == nil && IsWhitelistedIssuer(claims.Address) {
+					if claims, err := Authenticate(authz); err == nil && l.whitelisted(claims.Address) {
 						ctx = context.WithValue(ctx, TokenCtxKey, claims)
 						h.ServeHTTP(w, r.WithContext(ctx))
 						return
@@ -134,7 +134,7 @@ func NewRESTMiddleware(l *Limiter) func(http.Handler) http.Handler {
 				return
 			}
 			r = r.WithContext(context.WithValue(r.Context(), TokenCtxKey, claims))
-			if IsWhitelistedIssuer(claims.Address) {
+			if l.whitelisted(claims.Address) {
 				h.ServeHTTP(w, r)
 				return
 			}
@@ -192,7 +192,7 @@ func NewGraphQLMiddleware(l *Limiter, playground http.Handler) func(http.Handler
 				return
 			}
 			r = r.WithContext(context.WithValue(r.Context(), TokenCtxKey, claims))
-			if IsWhitelistedIssuer(claims.Address) {
+			if l.whitelisted(claims.Address) {
 				bounded.ServeHTTP(w, r)
 				return
 			}

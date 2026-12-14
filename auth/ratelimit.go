@@ -11,15 +11,19 @@ import (
 )
 
 var (
+	// whitelistID is the built-in whitelist, used when rateLimit.whitelist is
+	// not configured.
 	whitelistID = []string{
 		"io1k768lhjwwf89qd4fqt6gpheqvzqfz7mxept4tp",
 		"io1qe0pzeypsjrcrrnt5u2w3kqtj9cc446c0gwss7",
 		"io149jw3s2uqk74txgnmvx09kuhva5jm0rj9sulnm", // iotexscan-v4 service key
+		"io1gcnyf5hkw2jjrn0hd28ztx0jxpmcakrzpnajzd", // web services key, 2026-12
 	}
 )
 
-// IsWhitelistedIssuer reports whether an issuer address is exempt from every
-// rate limit.
+// IsWhitelistedIssuer reports whether an issuer address is on the built-in
+// whitelist. Requests are checked against Limiter.whitelisted, which uses the
+// configured whitelist when there is one.
 func IsWhitelistedIssuer(addr string) bool {
 	for _, id := range whitelistID {
 		if strings.EqualFold(id, addr) {
@@ -60,12 +64,19 @@ type Limits struct {
 	// Whitelisted issuers are exempt regardless; non-positive entries are
 	// ignored.
 	IssuerQuotas map[string]int
+	// Whitelist lists the issuer addresses exempt from every limit. Empty
+	// means the built-in list.
+	Whitelist []string
 }
 
 // LimitsFromConfig reads the rate-limit settings from config.Default.
 func LimitsFromConfig() (Limits, error) {
 	c := config.Default.RateLimit
 	overrides, err := c.ParseIssuerOverrides()
+	if err != nil {
+		return Limits{}, err
+	}
+	whitelist, err := c.ParseWhitelist()
 	if err != nil {
 		return Limits{}, err
 	}
@@ -79,6 +90,7 @@ func LimitsFromConfig() (Limits, error) {
 
 		GraphQLMaxBodyBytes: config.Default.GraphQL.MaxBodyBytes,
 		IssuerQuotas:        overrides,
+		Whitelist:           whitelist,
 	}, nil
 }
 
@@ -91,7 +103,10 @@ type Limiter struct {
 	// issuerOverride holds one quota per issuer that has its own limit,
 	// keyed by lower-case address.
 	issuerOverride map[string]func(http.Handler) http.Handler
-	ip             func(http.Handler) http.Handler
+	// whitelist holds the configured whitelist, keyed by lower-case address;
+	// nil means the built-in list.
+	whitelist map[string]bool
+	ip        func(http.Handler) http.Handler
 	// sem holds one token per in-flight request; nil means no cap.
 	sem chan struct{}
 }
@@ -118,6 +133,12 @@ func NewLimiter(l Limits) *Limiter {
 		l.GraphQLMaxBodyBytes = defaultMaxBodyBytes
 	}
 	lim := &Limiter{limits: l, issuerOverride: map[string]func(http.Handler) http.Handler{}}
+	if len(l.Whitelist) > 0 {
+		lim.whitelist = make(map[string]bool, len(l.Whitelist))
+		for _, addr := range l.Whitelist {
+			lim.whitelist[strings.ToLower(strings.TrimSpace(addr))] = true
+		}
+	}
 	for addr, n := range l.IssuerQuotas {
 		if n <= 0 {
 			continue
@@ -151,6 +172,24 @@ func NewLimiter(l Limits) *Limiter {
 
 // Limits returns the effective settings, with defaults filled in.
 func (l *Limiter) Limits() Limits { return l.limits }
+
+// whitelisted reports whether an issuer address is exempt from every limit:
+// on the configured whitelist if there is one, else on the built-in list.
+func (l *Limiter) whitelisted(addr string) bool {
+	if l.whitelist != nil {
+		return l.whitelist[strings.ToLower(addr)]
+	}
+	return IsWhitelistedIssuer(addr)
+}
+
+// WhitelistSize returns how many issuers are whitelisted and whether the list
+// comes from the config (true) or is the built-in one.
+func (l *Limiter) WhitelistSize() (int, bool) {
+	if l.whitelist != nil {
+		return len(l.whitelist), true
+	}
+	return len(whitelistID), false
+}
 
 // byIP applies the per-client-IP quota when it is enabled, and is a
 // pass-through otherwise.

@@ -223,3 +223,70 @@ func TestIssuerOverridesRejectMalformedEntries(t *testing.T) {
 		require.Error(t, err)
 	})
 }
+
+// unsetEnv removes key for the rest of the test and restores it afterwards.
+func unsetEnv(t *testing.T, key string) {
+	t.Setenv(key, "")
+	require.NoError(t, os.Unsetenv(key))
+}
+
+func TestWhitelistFromYAML(t *testing.T) {
+	unsetEnv(t, "RATE_LIMIT_WHITELIST")
+	c := load(t, "rateLimit:\n  whitelist:\n    - "+validIssuerA+"\n    - \" "+strings.ToUpper(validIssuerB[:3])+validIssuerB[3:]+" \"\n")
+	w, err := c.RateLimit.ParseWhitelist()
+	require.NoError(t, err)
+	require.Equal(t, []string{validIssuerA, validIssuerB}, w)
+}
+
+func TestWhitelistUnsetIsNil(t *testing.T) {
+	unsetEnv(t, "RATE_LIMIT_WHITELIST")
+	c := load(t, "server: {}\n")
+	w, err := c.RateLimit.ParseWhitelist()
+	require.NoError(t, err)
+	require.Nil(t, w, "no configured whitelist means the built-in one")
+}
+
+func TestWhitelistFromEnv(t *testing.T) {
+	t.Setenv("RATE_LIMIT_WHITELIST", validIssuerB)
+	c := load(t, "rateLimit:\n  whitelist:\n    - "+validIssuerA+"\n")
+	w, err := c.RateLimit.ParseWhitelist()
+	require.NoError(t, err)
+	require.Equal(t, []string{validIssuerB}, w, "env replaces the YAML list")
+}
+
+func TestEmptyWhitelistEnvClearsYAML(t *testing.T) {
+	t.Setenv("RATE_LIMIT_WHITELIST", " ")
+	c := load(t, "rateLimit:\n  whitelist:\n    - "+validIssuerA+"\n")
+	require.Empty(t, c.RateLimit.Whitelist)
+}
+
+func TestWhitelistRejectsMalformedEntries(t *testing.T) {
+	cases := map[string]string{
+		"hex address":    "rateLimit:\n  whitelist: [\"0x0000000000000000000000000000000000000001\"]\n",
+		"bad checksum":   "rateLimit:\n  whitelist: [\"" + validIssuerA[:len(validIssuerA)-1] + "q\"]\n",
+		"blank element":  "rateLimit:\n  whitelist: [\"" + validIssuerA + "\", \"\"]\n",
+		"with a quota":   "rateLimit:\n  whitelist: [\"" + validIssuerA + ":5\"]\n",
+		"listed twice":   "rateLimit:\n  whitelist: [\"" + validIssuerA + "\", \"" + strings.ToUpper(validIssuerA[:3]) + validIssuerA[3:] + "\"]\n",
+		"not an address": "rateLimit:\n  whitelist: [\"io1notanaddress\"]\n",
+	}
+	for name, yml := range cases {
+		t.Run(name, func(t *testing.T) {
+			unsetEnv(t, "RATE_LIMIT_WHITELIST")
+			saved := Default
+			t.Cleanup(func() { Default = saved })
+			path := filepath.Join(t.TempDir(), "config.yml")
+			require.NoError(t, os.WriteFile(path, []byte(yml), 0o600))
+			_, err := New(path)
+			require.Error(t, err)
+		})
+	}
+	t.Run("trailing comma in env", func(t *testing.T) {
+		saved := Default
+		t.Cleanup(func() { Default = saved })
+		t.Setenv("RATE_LIMIT_WHITELIST", validIssuerA+",")
+		path := filepath.Join(t.TempDir(), "config.yml")
+		require.NoError(t, os.WriteFile(path, []byte("server: {}\n"), 0o600))
+		_, err := New(path)
+		require.Error(t, err)
+	})
+}
