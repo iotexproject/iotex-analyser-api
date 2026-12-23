@@ -43,17 +43,16 @@ func (c *peakCache) get(ctx context.Context, gormDB *gorm.DB) (sql.NullInt64, ui
 	}
 	defer func() { <-c.lock }()
 
-	gdb := gormDB.WithContext(ctx)
+	// One statement, so the height and the peak come from the same snapshot.
 	var tip, tailMax sql.NullInt64
-	if err := gdb.Raw(fmt.Sprintf(`SELECT max(block_height) FROM %s`, c.table)).Row().Scan(&tip); err != nil {
+	if err := gormDB.WithContext(ctx).Raw(fmt.Sprintf(
+		`SELECT (SELECT max(block_height) FROM %[1]s), max(num_actions) FROM %[1]s WHERE block_height > ?`, c.table),
+		c.upTo).Row().Scan(&tip, &tailMax); err != nil {
 		return sql.NullInt64{}, 0, err
 	}
 	nextUpTo := c.upTo
 	if tip.Valid && tip.Int64-peakTpsSettleLag > nextUpTo {
 		nextUpTo = tip.Int64 - peakTpsSettleLag
-	}
-	if err := gdb.Raw(fmt.Sprintf(`SELECT max(num_actions) FROM %s WHERE block_height > ?`, c.table), c.upTo).Row().Scan(&tailMax); err != nil {
-		return sql.NullInt64{}, 0, err
 	}
 	c.peak = maxNullInt64(c.peak, tailMax)
 	c.upTo = nextUpTo

@@ -10,43 +10,81 @@ import (
 
 	"github.com/iotexproject/iotex-analyser-api/api"
 	"github.com/iotexproject/iotex-analyser-api/db"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/require"
 )
 
-func TestPeakTps_Integration_MatchesLegacyQuery(t *testing.T) {
-	setupRealPG(t)
-	var want struct {
-		NumActions  sql.NullString
-		BlockHeight uint64
-	}
+type legacyPeak struct {
+	NumActions  sql.NullString
+	BlockHeight uint64
+}
+
+// legacyPeakTps runs the GetPeakTps query from before the cache.
+func legacyPeakTps(t *testing.T) legacyPeak {
+	t.Helper()
+	var p legacyPeak
 	require.NoError(t, db.DB().Raw(
 		"SELECT (SELECT max(block_height) FROM block) AS block_height, (SELECT round(max(num_actions)::NUMERIC/5,2)::text FROM block) AS num_actions",
-	).Scan(&want).Error)
+	).Scan(&p).Error)
+	return p
+}
+
+// requireBetweenLegacy checks a response against legacy snapshots taken just
+// before and after it, so the test also holds on a database that is indexing.
+func requireBetweenLegacy(before, after legacyPeak, resp *api.GetPeakTpsResponse) error {
+	if resp.BlockHeight < before.BlockHeight || resp.BlockHeight > after.BlockHeight {
+		return fmt.Errorf("block_height %d not in [%d, %d]", resp.BlockHeight, before.BlockHeight, after.BlockHeight)
+	}
+	got, err := decimal.NewFromString(resp.NumActions)
+	if err != nil {
+		return fmt.Errorf("num_actions %q: %w", resp.NumActions, err)
+	}
+	lo, err := decimal.NewFromString(before.NumActions.String)
+	if err != nil {
+		return err
+	}
+	hi, err := decimal.NewFromString(after.NumActions.String)
+	if err != nil {
+		return err
+	}
+	if got.LessThan(lo) || got.GreaterThan(hi) || got.StringFixed(2) != resp.NumActions {
+		return fmt.Errorf("num_actions %q not in [%s, %s]", resp.NumActions, before.NumActions.String, after.NumActions.String)
+	}
+	return nil
+}
+
+func TestPeakTps_Integration_MatchesLegacyQuery(t *testing.T) {
+	setupRealPG(t)
 	svc := &ChainService{}
 	for i := 0; i < 3; i++ { // first call fills the cache, later ones read the tail
+		before := legacyPeakTps(t)
 		resp, err := svc.GetPeakTps(context.Background(), &api.GetPeakTpsRequest{})
 		require.NoError(t, err)
-		require.Equal(t, want.NumActions.String, resp.NumActions)
-		require.Equal(t, want.BlockHeight, resp.BlockHeight)
+		require.NoError(t, requireBetweenLegacy(before, legacyPeakTps(t), resp))
 	}
 	// Concurrent calls share the cache (run with -race).
+	before := legacyPeakTps(t)
 	var wg sync.WaitGroup
+	resps := make(chan *api.GetPeakTpsResponse, 8)
 	errs := make(chan error, 8)
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			resp, err := svc.GetPeakTps(context.Background(), &api.GetPeakTpsRequest{})
-			if err == nil && resp.NumActions != want.NumActions.String {
-				err = fmt.Errorf("got %q, want %q", resp.NumActions, want.NumActions.String)
-			}
 			errs <- err
+			resps <- resp
 		}()
 	}
 	wg.Wait()
 	close(errs)
+	close(resps)
+	after := legacyPeakTps(t)
 	for err := range errs {
 		require.NoError(t, err)
+	}
+	for resp := range resps {
+		require.NoError(t, requireBetweenLegacy(before, after, resp))
 	}
 }
 
