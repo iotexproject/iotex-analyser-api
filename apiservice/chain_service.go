@@ -21,6 +21,7 @@ import (
 	"github.com/shopspring/decimal"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"gorm.io/gorm"
 )
 
 const dateLayout = "2006-01-02"
@@ -448,6 +449,25 @@ func (s *ChainService) GetPeakTps(ctx context.Context, req *api.GetPeakTpsReques
 	return resp, nil
 }
 
+// actionHistoryQuery aggregates block.num_actions per interval for
+// start < timestamp <= end. block is indexed on ("timestamp"::date), not on
+// "timestamp", so the date bounds are redundant with the exact filter but let
+// the planner use that index instead of scanning the whole table. Each bound
+// is cast to timestamp, the type the exact filter compares against, so empty
+// or invalid input fails the same way it did before. Rows come back in
+// ascending time order rather than in whatever order the aggregate produced.
+// Args: interval, start, end, start, end.
+const actionHistoryQuery = `SELECT sum(num_actions) as sum, to_char(date_time, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as date
+		FROM (
+			SELECT num_actions, date_trunc(?, timestamp) AT TIME ZONE 'UTC' as date_time
+			FROM block
+			WHERE "timestamp" > ? AND "timestamp" <= ?
+				AND "timestamp"::date >= CAST(? AS timestamp)::date
+				AND "timestamp"::date <= CAST(? AS timestamp)::date
+		) AS b
+		GROUP BY date_time
+		ORDER BY date_time`
+
 // GetActionHistory returns aggregated action counts over a time range
 func (s *ChainService) GetActionHistory(ctx context.Context, req *api.GetActionHistoryRequest) (*api.GetActionHistoryResponse, error) {
 	resp := &api.GetActionHistoryResponse{}
@@ -456,18 +476,25 @@ func (s *ChainService) GetActionHistory(ctx context.Context, req *api.GetActionH
 	if interval != "minute" && interval != "hour" && interval != "day" {
 		interval = "hour"
 	}
-	query := `SELECT sum(num_actions) as sum, to_char(date_time, 'YYYY-MM-DD"T"HH24:MI:SS"Z"') as date
-		FROM (
-			SELECT num_actions, date_trunc(?, timestamp) AT TIME ZONE 'UTC' as date_time
-			FROM block
-			WHERE "timestamp" > ? AND "timestamp" <= ?
-		) AS b
-		GROUP BY date_time`
+	start, end := req.GetStartTime(), req.GetEndTime()
 	var rows []struct {
 		Sum  uint64
 		Date string
 	}
-	if err := gormDB.WithContext(ctx).Raw(query, interval, req.GetStartTime(), req.GetEndTime()).Scan(&rows).Error; err != nil {
+	// pgx runs this as a cached prepared statement. After five executions
+	// PostgreSQL may switch to a generic plan, which can't see the dates,
+	// guesses a tiny row count and so picks a serial index scan plus an
+	// on-disk sort for every range, which is several times slower than a seq
+	// scan for long ranges. A custom plan is chosen per call from the actual
+	// dates. SET LOCAL lasts only for this transaction, which keeps it safe
+	// behind pgbouncer.
+	err := gormDB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SET LOCAL plan_cache_mode = force_custom_plan").Error; err != nil {
+			return err
+		}
+		return tx.Raw(actionHistoryQuery, interval, start, end, start, end).Scan(&rows).Error
+	})
+	if err != nil {
 		return nil, errors.Wrap(err, "failed to get action history")
 	}
 	for _, r := range rows {
