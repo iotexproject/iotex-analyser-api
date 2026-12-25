@@ -419,7 +419,8 @@ func (s *ChainService) GetLatestStakingRecord(ctx context.Context, req *api.GetL
 	return resp, nil
 }
 
-// GetPeakTps returns the all-time peak TPS
+// GetPeakTps returns the all-time peak TPS. Without start_block_height the
+// peak comes from allTimePeak, which reads only the newest blocks per call.
 func (s *ChainService) GetPeakTps(ctx context.Context, req *api.GetPeakTpsRequest) (*api.GetPeakTpsResponse, error) {
 	resp := &api.GetPeakTpsResponse{}
 	gormDB := db.DB()
@@ -435,9 +436,11 @@ func (s *ChainService) GetPeakTps(ctx context.Context, req *api.GetPeakTpsReques
 			startBh,
 		).Scan(&row).Error
 	} else {
-		err = gormDB.WithContext(ctx).Raw(
-			"SELECT (SELECT max(block_height) FROM block) AS block_height, (SELECT round(max(num_actions)::NUMERIC/5,2)::text FROM block) AS num_actions",
-		).Scan(&row).Error
+		var peak sql.NullInt64
+		peak, row.BlockHeight, err = allTimePeak.get(ctx, gormDB)
+		if err == nil && peak.Valid {
+			row.NumActions = sql.NullString{String: peakTpsText(peak.Int64), Valid: true}
+		}
 	}
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to get peak TPS")
