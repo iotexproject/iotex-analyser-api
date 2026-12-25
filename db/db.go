@@ -80,3 +80,12 @@ func Connect() (*gorm.DB, error) {
 func DB() *gorm.DB {
 	return db
 }
+
+// Replace swaps the package-level connection and returns a function that puts
+// the previous one back. It exists so tests can run real handlers against a
+// stub database without a server; production code does not call it.
+func Replace(g *gorm.DB) (restore func()) {
+	prev := db
+	db = g
+	return func() { db = prev }
+}
