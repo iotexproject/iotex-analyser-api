@@ -182,16 +182,31 @@ func GetActionInfoByDates(startDate, endDate uint64, skip, first uint64) ([]*Act
 	return actionInfos, nil
 }
 
+// GetActionInfoByHash returns the action with the given hash. It returns
+// common.ErrActionNotExist only when the query ran to completion and produced
+// no row; a failed read is returned as is. gorm's Scan does not look at
+// rows.Err() when the first rows.Next() is false, so a driver that reports a
+// read failure there (statement timeout, recovery conflict, lost connection)
+// would be indistinguishable from an empty result. The rows are therefore
+// iterated explicitly.
 func GetActionInfoByHash(actHash string) (*ActionInfo, error) {
-	var actionInfo *ActionInfo
 	db := db.DB()
 
 	query := "SELECT a.action_hash act_hash,a.action_type act_type,a.sender,a.recipient,a.amount,a.gas_price*r.gas_consumed as gas_fee,a.gas_price gas_price,a.gas_limit gas_limit,r.gas_consumed gas_consumed,a.nonce,r.status,a.contract_address,COALESCE(r.execution_revert_msg,'') as execution_revert_msg,a.chain_id,a.block_height blk_height,b.block_hash blk_hash,b.timestamp,COALESCE(m.\"methodName\",m.bytecode,substring(ae.data::text from 3 for 8),'') as method_name FROM block_action_partition a left join block b on b.block_height=a.block_height left join block_receipts r on r.action_hash=a.action_hash left join action_execution ae on ae.action_hash=a.action_hash left join method_bytes m on substring(ae.data::text from 3 for 8)=m.bytecode where a.action_hash=?"
-	if err := db.Raw(query, actHash).Scan(&actionInfo).Error; err != nil {
+	rows, err := db.Raw(query, actHash).Rows()
+	if err != nil {
 		return nil, err
 	}
-	if actionInfo == nil {
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
 		return nil, common.ErrActionNotExist
+	}
+	actionInfo := &ActionInfo{}
+	if err := db.ScanRows(rows, actionInfo); err != nil {
+		return nil, err
 	}
 	return actionInfo, nil
 }

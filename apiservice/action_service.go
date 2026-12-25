@@ -13,6 +13,8 @@ import (
 	slog "github.com/iotexproject/iotex-core/v2/pkg/log"
 	"github.com/pkg/errors"
 	"go.uber.org/zap"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type ActionService struct {
@@ -152,6 +154,18 @@ func hasIncludeField(fields []string, field string) bool {
 	return false
 }
 
+// actionByHashError maps the "no such action" lookup result to a NotFound
+// status so callers can tell a missing action from a service failure. Every
+// other error (database, timeout, cancellation) is returned unchanged and is
+// handled by the error sanitizer as before. The message is fixed on purpose and
+// does not echo the caller-supplied hash.
+func actionByHashError(err error) error {
+	if errors.Is(err, common.ErrActionNotExist) {
+		return status.Error(codes.NotFound, "action not found")
+	}
+	return err
+}
+
 // ActionByHash finds actions by hash
 func (s *ActionService) ActionByHash(ctx context.Context, req *api.ActionByHashRequest) (*api.ActionByHashResponse, error) {
 	resp := &api.ActionByHashResponse{}
@@ -160,7 +174,7 @@ func (s *ActionService) ActionByHash(ctx context.Context, req *api.ActionByHashR
 
 	actionInfo, err := actions.GetActionInfoByHash(actHash)
 	if err != nil {
-		return nil, err
+		return nil, actionByHashError(err)
 	}
 	resp.ActionInfo = &api.ActionInfo{
 		ActHash:            actionInfo.ActHash,
