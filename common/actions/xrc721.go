@@ -7,7 +7,7 @@ import (
 func GetXrc721CountByAddress(address string) (int64, error) {
 	var count int64
 	db := db.DB()
-	query := "select count(id) from erc721_transfers where  (sender=? or recipient=?)"
+	query := "select count(id) from erc721_transfers_v2_2_3 where  (sender=? or recipient=?)"
 	if err := db.Raw(query, address, address).Count(&count).Error; err != nil {
 		return 0, err
 	}
@@ -17,7 +17,7 @@ func GetXrc721CountByAddress(address string) (int64, error) {
 func GetXrc721InfoByAddress(address string, skip, first uint64) ([]*XrcInfo, error) {
 	var lists []*XrcInfo
 	db := db.DB()
-	query := "select t1.action_hash,t1.sender,t1.recipient,t1.token_id amount,t1.block_height,t1.timestamp,t1.contract_address from erc721_transfers t1 where (sender=? or recipient=?) order by t1.id desc limit ? offset ?"
+	query := "select t1.action_hash,t1.sender,t1.recipient,t1.token_id amount,t1.block_height,t1.timestamp,t1.contract_address from erc721_transfers_v2_2_3 t1 where (sender=? or recipient=?) order by t1.id desc limit ? offset ?"
 	if err := db.Raw(query, address, address, first, skip).Scan(&lists).Error; err != nil {
 		return nil, err
 	}
@@ -27,8 +27,8 @@ func GetXrc721InfoByAddress(address string, skip, first uint64) ([]*XrcInfo, err
 func GetXrc721CountByContractAddress(address string) (int64, error) {
 	var count int64
 	db := db.DB()
-	query := "select count(id) from erc721_transfers where  contract_address=?"
-	if err := db.Raw(query, address, address).Count(&count).Error; err != nil {
+	query := "select count(id) from erc721_transfers_v2_2_3 where contract_address=?"
+	if err := db.Raw(query, address).Count(&count).Error; err != nil {
 		return 0, err
 	}
 	return count, nil
@@ -37,7 +37,7 @@ func GetXrc721CountByContractAddress(address string) (int64, error) {
 func GetXrc721InfoByContractAddress(address string, skip, first uint64) ([]*XrcInfo, error) {
 	var lists []*XrcInfo
 	db := db.DB()
-	query := "select t1.action_hash,t1.sender,t1.recipient,t1.token_id amount,t1.block_height,t1.timestamp,t1.contract_address from erc721_transfers t1 where contract_address=? order by t1.id desc limit ? offset ?"
+	query := "select t1.action_hash,t1.sender,t1.recipient,t1.token_id amount,t1.block_height,t1.timestamp,t1.contract_address from erc721_transfers_v2_2_3 t1 where contract_address=? order by t1.id desc limit ? offset ?"
 	if err := db.Raw(query, address, first, skip).Scan(&lists).Error; err != nil {
 		return nil, err
 	}
@@ -47,8 +47,8 @@ func GetXrc721InfoByContractAddress(address string, skip, first uint64) ([]*XrcI
 func GetXrc721Count() (int64, error) {
 	var count int64
 	db := db.DB()
-	//improve count performance
-	query := "select reltuples::bigint as estimate_rows from pg_class where relname = 'erc721_transfers'"
+	//improve count performance; reltuples is -1 until the table is first analyzed
+	query := "select greatest(reltuples, 0)::bigint as estimate_rows from pg_class where relname = 'erc721_transfers_v2_2_3'"
 	if err := db.Raw(query).Count(&count).Error; err != nil {
 		return 0, err
 	}
@@ -58,7 +58,7 @@ func GetXrc721Count() (int64, error) {
 func GetXrc721InfoByPage(skip, first uint64) ([]*XrcInfo, error) {
 	var lists []*XrcInfo
 	db := db.DB()
-	query := "select t1.action_hash,t1.sender,t1.recipient,t1.token_id amount,t1.block_height,t1.timestamp,t1.contract_address from erc721_transfers t1 order by t1.id desc limit ? offset ?"
+	query := "select t1.action_hash,t1.sender,t1.recipient,t1.token_id amount,t1.block_height,t1.timestamp,t1.contract_address from erc721_transfers_v2_2_3 t1 order by t1.id desc limit ? offset ?"
 	if err := db.Raw(query, first, skip).Scan(&lists).Error; err != nil {
 		return nil, err
 	}
