@@ -18,11 +18,25 @@ const (
 	nftAddrC2  = "io1w04fnmnrsxju6czxhy5y494lgk64l7cad6dgf2"
 )
 
+// useFreshSQLite is useSQLite plus closing the pool afterwards. The shared-cache in-memory
+// database lives as long as a connection does, so without the close a second run
+// (go test -count=2) finds the tables already there.
+func useFreshSQLite(t *testing.T) {
+	t.Helper()
+	useSQLite(t)
+	g := db.DB()
+	t.Cleanup(func() {
+		if sqlDB, err := g.DB(); err == nil {
+			_ = sqlDB.Close()
+		}
+	})
+}
+
 // seedErc721V2 creates only the table the erc721_v2 indexer plugin writes. The legacy
 // erc721_transfers table is deliberately absent, as it is on the production database.
 func seedErc721V2(t *testing.T) {
 	t.Helper()
-	useSQLite(t)
+	useFreshSQLite(t)
 	require.NoError(t, db.DB().Exec(`CREATE TABLE erc721_transfers_v2_2_3 (
 		id INTEGER PRIMARY KEY, block_height INTEGER, action_hash TEXT, contract_address TEXT,
 		token_id TEXT, sender TEXT, recipient TEXT, timestamp DATETIME)`).Error)
@@ -88,7 +102,7 @@ func TestXRC721ByContractAddress_ReadsV2Table(t *testing.T) {
 }
 
 func TestActionByType_SetsExist(t *testing.T) {
-	useSQLite(t)
+	useFreshSQLite(t)
 	for _, ddl := range []string{
 		`CREATE TABLE block_action_partition (id INTEGER PRIMARY KEY, action_hash TEXT, action_type TEXT,
 			sender TEXT, recipient TEXT, amount TEXT, block_height INTEGER, gas_price TEXT)`,

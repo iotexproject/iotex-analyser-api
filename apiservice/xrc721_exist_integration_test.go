@@ -14,24 +14,33 @@ import (
 
 // setupScratchPG creates a throwaway database on the ITEST_DB_* server, points db.DB() at
 // it and drops it afterwards, so the test can create tables without touching real data.
+// ITEST_DB_* must allow CREATE DATABASE (it skips otherwise).
 func setupScratchPG(t *testing.T) {
 	t.Helper()
 	setupRealPG(t)
 	admin := db.DB()
 	name := fmt.Sprintf("itest_scratch_%d", time.Now().UnixNano())
-	require.NoError(t, admin.Exec("CREATE DATABASE "+name).Error)
+	if err := admin.Exec("CREATE DATABASE " + name).Error; err != nil {
+		t.Skipf("cannot create scratch database: %v", err)
+	}
 	saved := config.Default.Database.Name
-	config.Default.Database.Name = name
-	scratch, err := db.Connect()
-	require.NoError(t, err)
+	// Registered before connecting, so a failed connect still drops the database and puts
+	// the configuration and the package-level handle back.
 	t.Cleanup(func() {
-		if sqlDB, err := scratch.DB(); err == nil {
-			_ = sqlDB.Close()
+		if cur := db.DB(); cur != nil && cur != admin {
+			if sqlDB, err := cur.DB(); err == nil {
+				_ = sqlDB.Close()
+			}
 		}
+		db.Replace(admin)
 		config.Default.Database.Name = saved
-		_, _ = db.Connect()
-		require.NoError(t, db.DB().Exec("DROP DATABASE IF EXISTS "+name).Error)
+		if err := admin.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)").Error; err != nil {
+			t.Errorf("drop scratch database %s: %v", name, err)
+		}
 	})
+	config.Default.Database.Name = name
+	_, err := db.Connect() // also replaces the package-level handle
+	require.NoError(t, err)
 }
 
 func TestActionByAddress_Integration_SetsExist(t *testing.T) {
@@ -72,7 +81,8 @@ func TestXRC721ByPage_Integration_ReadsV2Table(t *testing.T) {
 	require.NoError(t, db.DB().Exec(`CREATE TABLE erc721_transfers_v2_2_3 (id bigint PRIMARY KEY, block_height bigint,
 		action_hash text, contract_address text, token_id numeric(128,0), sender text, recipient text, "timestamp" timestamp)`).Error)
 
-	// Never analyzed: reltuples is -1 on PostgreSQL 14+, which must not become a huge uint64.
+	// Never analyzed and empty: reltuples is -1 on PostgreSQL 14+, which must not become a
+	// huge uint64.
 	resp, err := svc.XRC721ByPage(ctx, &api.XRC721ByPageRequest{})
 	require.NoError(t, err)
 	require.False(t, resp.Exist)
@@ -81,14 +91,19 @@ func TestXRC721ByPage_Integration_ReadsV2Table(t *testing.T) {
 	require.NoError(t, db.DB().Exec(`INSERT INTO erc721_transfers_v2_2_3
 		SELECT i, 100 + i, 'h' || i, '`+nftAddrC1+`', i, '`+nftHolderA+`', '`+nftHolderB+`', '2021-04-17 09:23:05'
 		FROM generate_series(1, 50) i`).Error)
+	check := func(label string) {
+		t.Helper()
+		resp, err := svc.XRC721ByPage(ctx, &api.XRC721ByPageRequest{})
+		require.NoError(t, err)
+		require.True(t, resp.Exist, label)
+		require.EqualValues(t, 50, resp.Count, label)
+		require.NotEmpty(t, resp.Xrc721, label)
+		require.Equal(t, "h50", resp.Xrc721[0].ActHash, "newest first")
+	}
+	// Rows but no ANALYZE yet: the estimate is still -1, so the exact count is used.
+	check("before ANALYZE")
 	require.NoError(t, db.DB().Exec(`ANALYZE erc721_transfers_v2_2_3`).Error)
-
-	resp, err = svc.XRC721ByPage(ctx, &api.XRC721ByPageRequest{})
-	require.NoError(t, err)
-	require.True(t, resp.Exist)
-	require.EqualValues(t, 50, resp.Count)
-	require.NotEmpty(t, resp.Xrc721)
-	require.Equal(t, "h50", resp.Xrc721[0].ActHash, "newest first")
+	check("after ANALYZE")
 
 	resp2, err := svc.XRC721ByAddress(ctx, &api.XRC721ByAddressRequest{Address: nftHolderB})
 	require.NoError(t, err)

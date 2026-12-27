@@ -47,9 +47,17 @@ func GetXrc721InfoByContractAddress(address string, skip, first uint64) ([]*XrcI
 func GetXrc721Count() (int64, error) {
 	var count int64
 	db := db.DB()
-	//improve count performance; reltuples is -1 until the table is first analyzed
+	// improve count performance: use the planner's estimate. reltuples is -1 (0 before
+	// PostgreSQL 14) until the table is first analyzed, so fall back to an exact count
+	// then, rather than reporting an empty table that already has rows.
 	query := "select greatest(reltuples, 0)::bigint as estimate_rows from pg_class where relname = 'erc721_transfers_v2_2_3'"
 	if err := db.Raw(query).Count(&count).Error; err != nil {
+		return 0, err
+	}
+	if count > 0 {
+		return count, nil
+	}
+	if err := db.Raw("select count(*) from erc721_transfers_v2_2_3").Count(&count).Error; err != nil {
 		return 0, err
 	}
 	return count, nil
