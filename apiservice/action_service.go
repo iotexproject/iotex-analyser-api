@@ -471,6 +471,7 @@ func (s *ActionService) ActionByAddress(ctx context.Context, req *api.ActionByAd
 	if err != nil {
 		return nil, err
 	}
+	resp.Exist = count > 0
 	resp.Count = uint64(count)
 	skip := common.PageOffset(req.GetPagination())
 	first := common.PageSize(req.GetPagination())
@@ -514,6 +515,7 @@ func (s *ActionService) ActionByType(ctx context.Context, req *api.ActionByTypeR
 	if err != nil {
 		return nil, err
 	}
+	resp.Exist = count > 0
 	resp.Count = uint64(count)
 	skip := common.PageOffset(req.GetPagination())
 	first := common.PageSize(req.GetPagination())
