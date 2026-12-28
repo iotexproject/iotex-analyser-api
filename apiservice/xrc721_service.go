@@ -30,7 +30,7 @@ func (s *XRC721Service) XRC721ByAddress(ctx context.Context, req *api.XRC721ByAd
 	if err != nil {
 		return nil, err
 	}
-	count, err := actions.GetXrc721CountByAddress(*address)
+	count, err := actions.GetXrc721CountByAddress(ctx, *address)
 	if err != nil {
 		return nil, err
 	}
@@ -41,7 +41,7 @@ func (s *XRC721Service) XRC721ByAddress(ctx context.Context, req *api.XRC721ByAd
 	resp.Count = uint64(count)
 	skip := common.PageOffset(req.GetPagination())
 	first := common.PageSize(req.GetPagination())
-	infos, err := actions.GetXrc721InfoByAddress(*address, skip, first)
+	infos, err := actions.GetXrc721InfoByAddress(ctx, *address, skip, first)
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +69,7 @@ func (s *XRC721Service) XRC721ByContractAddress(ctx context.Context, req *api.XR
 	if err != nil {
 		return nil, err
 	}
-	count, err := actions.GetXrc721CountByContractAddress(*address)
+	count, err := actions.GetXrc721CountByContractAddress(ctx, *address)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +80,7 @@ func (s *XRC721Service) XRC721ByContractAddress(ctx context.Context, req *api.XR
 	resp.Count = uint64(count)
 	skip := common.PageOffset(req.GetPagination())
 	first := common.PageSize(req.GetPagination())
-	infos, err := actions.GetXrc721InfoByContractAddress(*address, skip, first)
+	infos, err := actions.GetXrc721InfoByContractAddress(ctx, *address, skip, first)
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +104,7 @@ func (s *XRC721Service) XRC721ByPage(ctx context.Context, req *api.XRC721ByPageR
 		Exist:  false,
 		Xrc721: make([]*api.Xrc721Action, 0),
 	}
-	count, err := actions.GetXrc721Count()
+	count, err := actions.GetXrc721Count(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +115,7 @@ func (s *XRC721Service) XRC721ByPage(ctx context.Context, req *api.XRC721ByPageR
 	resp.Count = uint64(count)
 	skip := common.PageOffset(req.GetPagination())
 	first := common.PageSize(req.GetPagination())
-	infos, err := actions.GetXrc721InfoByPage(skip, first)
+	infos, err := actions.GetXrc721InfoByPage(ctx, skip, first)
 	if err != nil {
 		return nil, err
 	}

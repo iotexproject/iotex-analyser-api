@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/iotexproject/iotex-analyser-api/api"
+	"github.com/iotexproject/iotex-analyser-api/common/actions"
 	"github.com/iotexproject/iotex-analyser-api/config"
 	"github.com/iotexproject/iotex-analyser-api/db"
 	"github.com/stretchr/testify/require"
@@ -79,7 +80,8 @@ func TestXRC721ByPage_Integration_ReadsV2Table(t *testing.T) {
 	svc := &XRC721Service{}
 	ctx := context.Background()
 	require.NoError(t, db.DB().Exec(`CREATE TABLE erc721_transfers_v2_2_3 (id bigint PRIMARY KEY, block_height bigint,
-		action_hash text, contract_address text, token_id numeric(128,0), sender text, recipient text, "timestamp" timestamp)`).Error)
+		action_hash text, contract_address text, token_id numeric(128,0), sender text, recipient text, "timestamp" timestamp)
+		WITH (autovacuum_enabled = false)`).Error)
 
 	// Never analyzed and empty: reltuples is -1 on PostgreSQL 14+, which must not become a
 	// huge uint64.
@@ -105,10 +107,55 @@ func TestXRC721ByPage_Integration_ReadsV2Table(t *testing.T) {
 	require.NoError(t, db.DB().Exec(`ANALYZE erc721_transfers_v2_2_3`).Error)
 	check("after ANALYZE")
 
+	// The estimate, not an exact count, answers once the table is analyzed: rows added
+	// since then are not in it (autovacuum is off for this table). A wrong table name in
+	// the estimate query would fall back to the exact count, 60.
+	require.NoError(t, db.DB().Exec(`INSERT INTO erc721_transfers_v2_2_3
+		SELECT i, 100 + i, 'h' || i, '`+nftAddrC1+`', i, '`+nftHolderA+`', '`+nftHolderB+`', '2021-04-17 09:23:05'
+		FROM generate_series(51, 60) i`).Error)
+	resp, err = svc.XRC721ByPage(ctx, &api.XRC721ByPageRequest{})
+	require.NoError(t, err)
+	require.EqualValues(t, 50, resp.Count, "estimate from the last ANALYZE")
+	require.Equal(t, "h60", resp.Xrc721[0].ActHash)
+
+	// A same-named table in another schema must not change the estimate.
+	require.NoError(t, db.DB().Exec(`CREATE SCHEMA other`).Error)
+	require.NoError(t, db.DB().Exec(`CREATE TABLE other.erc721_transfers_v2_2_3 AS SELECT * FROM erc721_transfers_v2_2_3 LIMIT 7`).Error)
+	require.NoError(t, db.DB().Exec(`ANALYZE other.erc721_transfers_v2_2_3`).Error)
+	resp, err = svc.XRC721ByPage(ctx, &api.XRC721ByPageRequest{})
+	require.NoError(t, err)
+	require.EqualValues(t, 50, resp.Count, "only public.erc721_transfers_v2_2_3 is estimated")
+
 	resp2, err := svc.XRC721ByAddress(ctx, &api.XRC721ByAddressRequest{Address: nftHolderB})
 	require.NoError(t, err)
-	require.EqualValues(t, 50, resp2.Count)
+	require.EqualValues(t, 60, resp2.Count)
 	resp3, err := svc.XRC721ByContractAddress(ctx, &api.XRC721ByContractAddressRequest{Address: nftAddrC1})
 	require.NoError(t, err)
-	require.EqualValues(t, 50, resp3.Count)
+	require.EqualValues(t, 60, resp3.Count)
+}
+
+func TestXRC721Counts_Integration_Capped(t *testing.T) {
+	setupScratchPG(t)
+	svc := &XRC721Service{}
+	ctx := context.Background()
+	require.NoError(t, db.DB().Exec(`CREATE TABLE erc721_transfers_v2_2_3 (id bigint PRIMARY KEY, block_height bigint,
+		action_hash text, contract_address text, token_id numeric(128,0), sender text, recipient text, "timestamp" timestamp)
+		WITH (autovacuum_enabled = false)`).Error)
+	require.NoError(t, db.DB().Exec(`INSERT INTO erc721_transfers_v2_2_3
+		SELECT i, i, 'h' || i, '`+nftAddrC1+`', i, '`+nftHolderA+`', '`+nftHolderB+`', '2021-04-17 09:23:05'
+		FROM generate_series(1, ?::bigint) i`, actions.Xrc721CountCap+1).Error)
+
+	byAddr, err := svc.XRC721ByAddress(ctx, &api.XRC721ByAddressRequest{Address: nftHolderB})
+	require.NoError(t, err)
+	require.EqualValues(t, actions.Xrc721CountCap, byAddr.Count)
+	require.Equal(t, fmt.Sprintf("h%d", actions.Xrc721CountCap+1), byAddr.Xrc721[0].ActHash, "the page is not capped")
+
+	byContract, err := svc.XRC721ByContractAddress(ctx, &api.XRC721ByContractAddressRequest{Address: nftAddrC1})
+	require.NoError(t, err)
+	require.EqualValues(t, actions.Xrc721CountCap, byContract.Count)
+
+	// Not analyzed, so XRC721ByPage takes the exact-count fallback, which is capped too.
+	byPage, err := svc.XRC721ByPage(ctx, &api.XRC721ByPageRequest{})
+	require.NoError(t, err)
+	require.EqualValues(t, actions.Xrc721CountCap, byPage.Count)
 }
